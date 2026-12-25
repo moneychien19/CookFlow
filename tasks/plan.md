@@ -4,7 +4,9 @@
 
 Build CookFlow as described in [SPEC.md](../SPEC.md): a Next.js app where a cook keeps a pantry in practical units, gets single-meal suggestions, generates a 2–5 meal plan that uses opened and expiring items first, sees hard-to-use leftovers before → after, and marks meals cooked so the pantry updates. Only the **In** list of SPEC §1 is in scope.
 
-The repo currently holds only docs (SPEC, DESIGN, README, CLAUDE). Everything below is new code.
+**Order from 2026-12-25:** first put pantry management on production (T23). After that, two tracks run in parallel:
+- **Track A, the existing features:** T15–T22, plus growing the recipe catalog in CookFlow-Ingest (AI used offline there only, SPEC §4).
+- **Track B, recipe adaptation (SPEC §5a):** a spike first (T24), then generation, checks, eval, and observability (T25–T27).
 
 ## Architecture decisions
 
@@ -32,6 +34,10 @@ T1 scaffold ─┬─ T2 CI + deploy
                                                                                             └─ T19 skip meal
                                                                                               │
                                                        T20 landing · T21 hardening · T22 docs sync
+
+T13 ─ T23 pantry on production ─┬─ Track A: Checkpoint B2 → T15 … T22
+                                └─ Track B: T24 spike ─ T25 generate + checks ─┬─ T26 eval
+                                                                (needs T18)    └─ T27 observability page
 ```
 
 ## Task list
@@ -210,6 +216,19 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 - [ ] Demo → load sample pantry → add / edit / delete works on the Vercel preview, and the same flow works signed in with GitHub and Google
 - [ ] All checks green
 
+#### Task 23: Pantry on production
+**Description:** Make `/pantry` usable on the production URL before the planner pages exist.
+**Acceptance criteria:**
+- [ ] CookFlow-Ingest has loaded the ingredient catalog and recipes into the production database (needs your go-ahead: first write to production)
+- [ ] Migrations `0000`–`0002` applied to production
+- [ ] GitHub and Google OAuth apps list the production callback URL; sign-in works there (closes the open T11 item)
+- [ ] Nav links to `/suggest` and `/plan/new` are hidden until those pages exist (no 404s)
+- [ ] Checkpoint B passes on production: demo → load sample pantry → add / edit / delete, and the same signed in
+**Verification:** manual on the production URL.
+**Dependencies:** T13. **Needs you:** production DB access and OAuth app settings.
+**Files:** `src/components/NavBar.tsx`
+**Scope:** S
+
 ### Phase 4: Recommendations and cooking
 
 #### Task 14: Recipe detail page ✅
@@ -326,6 +345,45 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 - [ ] CI green on `main`
 - [ ] SPEC §7a #1–#11 each checked
 
+### Track B: Recipe adaptation (SPEC §5a)
+
+#### Task 24: Adaptation spike
+**Description:** A throwaway script outside `src/` that sends 1 base recipe with 5 swaps (including beef → bacon omelette rice) to the Claude API and saves the outputs. Read them by hand before fixing the schema.
+**Acceptance criteria:**
+- [ ] Outputs saved for all 5 swaps, with tokens and latency
+- [ ] Decided: model and output schema; adapted recipes as `recipes` rows (SPEC §3 draft) or a separate table; the daily limit
+- [ ] SPEC §3 and §5a updated with the decisions; draft note removed
+**Verification:** read-through with you.
+**Dependencies:** none (can start now). **Needs you:** a Claude API key or `ant auth login`, and approval for the spend.
+**Scope:** S
+
+#### Task 25: Generate and check an adaptation
+**Description:** Migration for the §3 adaptation tables; `lib/adapt` with the model call behind an interface, the zod output schema, and the step-4 checks as pure functions; a Server Action (auth, zod, user scoping, revalidate) with cache and daily limit; "Adapt this recipe" and the adapted-recipe view on `/recipes/[id]`.
+**Acceptance criteria:**
+- [ ] Every SPEC §5a test exists and passes, with a fake model
+- [ ] A rejected adaptation shows a message, never the text
+- [ ] Adapted recipes show the "Adapted by AI" label, rationale, and base-recipe link
+- [ ] An opened adapted recipe can be planned and marked cooked like any other
+**Dependencies:** T24, T14; T18 for the last criterion.
+**Files:** `src/lib/adapt/*`, `src/lib/db/schema.ts`, `drizzle/0003_*.sql`, `src/app/recipes/[id]/*`
+**Scope:** L (split into schema, checks, action, UI when started)
+
+#### Task 26: Adaptation eval
+**Description:** ~20 fixed swaps run on demand (not in CI): the §5a checks plus a model-graded rubric. Results saved per prompt version so runs can be compared.
+**Acceptance criteria:**
+- [ ] One command runs the eval and prints pass rate and cost
+- [ ] Runs for two prompt versions can be compared
+**Dependencies:** T25
+**Scope:** M
+
+#### Task 27: Observability page
+**Description:** A page listing recent `llm_calls`: prompt version, model, tokens, cost, latency, stop reason, failed checks. Decide the route and who may see it (not the demo user).
+**Acceptance criteria:**
+- [ ] Every call made by T25 and T26 appears with its check results
+- [ ] Only the owner account can open it
+**Dependencies:** T25
+**Scope:** M
+
 ## Parallelization
 
 - After T1: **T3→T4**, **T5→T6**, and **T7→T8** are independent tracks.
@@ -342,6 +400,8 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 | Float drift in quantities causes wrong "partial" counts | Med | Hundredths internally; explicit `1 - 0.5 - 0.5` test in T5 |
 | Greedy picks feel wrong on real pantries | Med | Tune weights at Checkpoint A with 3–4 fixture pantries; suboptimal case documented, not fixed |
 | `FOR UPDATE` needs a real transaction; Neon HTTP driver doesn't do interactive transactions | Med | Use the Neon WebSocket `Pool` driver for transactional writes (T7) |
+| An adapted recipe drops a food-safety step | High | Code-side checks in SPEC §5a step 4 decide what's shown; eval set includes meat and fish swaps |
+| Model spend runs up through the public demo | Med | Per-user daily limit and a shared cache per swap (SPEC §7a #12) |
 | DB tests need a live Postgres in CI | Low | Neon branch per CI run, or a Postgres service container in GitHub Actions |
 
 ## Decisions (2026-10-13)
@@ -350,3 +410,11 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 2. **Google sign-in:** included alongside GitHub (T11).
 3. **"Skipped" status:** a Skip action on `/plan/[id]` (T19).
 4. **README "What success looks like" table:** removed (T22).
+
+## Decisions (2026-12-25)
+
+1. **Pantry on production first** (T23), before the planner pages.
+2. **Two parallel tracks after that:** Track A finishes the existing features and grows the catalog, with AI only offline in CookFlow-Ingest; the planner's scoring stays deterministic. Track B adds recipe adaptation (SPEC §1 #9, §5a).
+3. **Adaptation inputs are picked, not typed:** one swap from a recipe ingredient to a catalog ingredient, so no free text reaches the model.
+4. **Adapted text is the one exception to SPEC §7a #9/#10:** labeled, base recipe kept unchanged, shown only after code-side food-safety checks pass.
+5. **Spend is bounded:** one cached adaptation per swap for everyone, plus a per-user daily limit (the demo user is public).

@@ -19,13 +19,16 @@
 | 6 | Mark a meal cooked → pantry is deducted (idempotent) |
 | 7 | One dietary filter (e.g. vegetarian) |
 | 8 | CI (lint + tests) and auto-deploy on `main` |
+| 9 | Adapt an existing recipe to one ingredient swap (e.g. beef → bacon), rewriting the method, not just the name (§5a) |
 
 ### Stretch
 - Reorder a generated plan so meals using the soonest-expiring items come first (§5 lists meals in pick order).
 
 ### Out (explicitly cut — list these in README)
 - Precise unit conversion (cups ↔ grams ↔ "half an onion")
-- Live external recipe API calls
+- Live external recipe API calls (recipe adaptation calls the Claude API, but only to rewrite a recipe already in the database, §5a)
+- Recipes generated from nothing; free-text requests to the adaptation model
+- An LLM in the planner's scoring: ranking stays deterministic (§5)
 - Cooking guide with timers
 - Household size / skill / available-time personalization (only the dietary part is covered, by the filter)
 
@@ -39,6 +42,7 @@
 - **Vercel** for hosting (preview deploys per PR)
 - **Vitest** for planner unit tests
 - **GitHub Actions**: typecheck, lint, test on every push
+- **Claude API** through the official Anthropic TypeScript SDK, for recipe adaptation only (§5a); called from the server, key in a server-only env var
 
 ---
 
@@ -98,6 +102,35 @@ meal_plan_items
   status        text                 -- "planned" | "cooked" | "skipped" (CHECK constraint; default "planned")
   cooked_at     timestamptz null
   primary key (plan_id, position)
+
+-- Recipe adaptation (§5a). Draft: confirmed or changed after the spike (plan T24).
+recipes (added columns)
+  derived_from  fk recipes, nullable  -- set on an adapted recipe: the recipe it was adapted from
+  -- an adapted recipe is a recipes row with source = "cookflow-adapted", so the planner,
+  -- recipe page, and mark cooked use it unchanged; CookFlow-Ingest never writes that source
+
+recipe_adaptations
+  id               serial pk
+  base_recipe_id   fk recipes
+  swap_from_id     fk ingredients       -- ingredient taken out (in the base recipe)
+  swap_to_id       fk ingredients       -- ingredient put in (catalog only)
+  status           text                 -- "ok" | "rejected" (CHECK); rejected = failed the checks in §5a
+  recipe_id        fk recipes, null     -- the adapted recipe, when status = "ok"
+  rationale        text                 -- what changed in the method and why, shown to the cook
+  unique (base_recipe_id, swap_from_id, swap_to_id)   -- the cache key: one adaptation per swap, shared by all users
+
+llm_calls                               -- one row per model call (§5a "Observability")
+  id               serial pk
+  adaptation_id    fk recipe_adaptations
+  user_id          fk users             -- who asked; indexed, for the per-user limit
+  prompt_version   text
+  model            text
+  input_tokens     int
+  output_tokens    int
+  latency_ms       int
+  stop_reason      text
+  check_result     jsonb                -- which §5a checks passed or failed
+  created_at       timestamptz
 ```
 
 ### Quantity model (the key simplification)
@@ -130,7 +163,7 @@ Recipe pages display `source_name` + `source_measure` (exact source text). The c
 
 ## 4. Recipe data (imported offline, not live API)
 
-Recipe data is built by a separate repo, CookFlow-Ingest, which writes `ingredients`, `recipes`, and `recipe_ingredients` straight into the database. CookFlow only reads those tables.
+Recipe data is built by a separate repo, CookFlow-Ingest, which writes `ingredients`, `recipes`, and `recipe_ingredients` straight into the database. CookFlow only reads those tables, with two exceptions it writes itself: users' own ingredients (§3) and adapted recipes (`source = "cookflow-adapted"`, §5a). CookFlow-Ingest never touches either.
 
 1. Pull recipes from TheMealDB (free).
 2. Map each `strIngredientN` + `strMeasureN` to a canonical ingredient + quantity.
@@ -222,6 +255,47 @@ Kept deliberately:
 
 ---
 
+## 5a. Recipe adaptation
+
+Rewrites one existing recipe for one ingredient swap. Swapping beef for bacon in an omelette rice isn't a rename: bacon renders its own fat, so the added oil goes, and the bacon is cooked before the onion instead of after. The model rewrites the method; the code decides whether the result may be shown.
+
+### Input
+- A base recipe (`recipes` row from TheMealDB, never an adapted one)
+- `swap_from`: a non-staple ingredient of that recipe; `swap_to`: a catalog ingredient (`owner_id is null`)
+- Both are picked from lists, never typed, so no free text reaches the model
+
+### Flow
+1. **Cache:** if `recipe_adaptations` has the `(base_recipe_id, swap_from_id, swap_to_id)` row, return it (an earlier `rejected` result is returned too, not retried).
+2. **Limit:** each user, the demo user included, gets a fixed number of new adaptations per day (a named constant); over it, the action returns an expected-failure result, no model call.
+3. **Generate:** one Claude API call with structured output validated by a zod schema: ingredient list (catalog `ingredient_id`, canonical quantity, `source_name`, `source_measure`), numbered steps, and a rationale.
+4. **Check** (code, not the model; any failure → `rejected`, nothing shown):
+   - every ingredient id exists in the catalog, and its quantity is in that ingredient's unit
+   - `swap_from` is gone from the ingredients and the steps; `swap_to` is in both
+   - every base-recipe ingredient except `swap_from` is still there, or the rationale names why it was dropped (e.g. the oil)
+   - food safety: if `swap_to` is meat, fish, or egg, a step cooks it through; no step that handled raw meat or fish in the base recipe was removed without a replacement
+5. **Store:** write the adapted recipe as a `recipes` row (`source = "cookflow-adapted"`, `derived_from` set), its `recipe_ingredients`, the `recipe_adaptations` row, and the `llm_calls` row, in one transaction.
+
+An adapted recipe is then an ordinary candidate for the planner and for mark cooked. It is listed in `/suggest` and plans only for the user who has opened it (a filter in the query layer, not in the planner).
+
+### Display (exception to §7a #9, #10)
+An adapted recipe's text is written by the model, not the source. Its page:
+- carries an "Adapted by AI" label and the rationale above the steps
+- links back to the base recipe, whose text stays exactly as the source gave it
+- never replaces or edits the base recipe
+
+### Observability
+- Every model call writes an `llm_calls` row: prompt version, model, tokens, latency, stop reason, check results.
+- A page lists recent calls with their cost and check failures (route decided in plan T27).
+- An eval set of ~20 fixed swaps (beef → bacon omelette rice, chicken → tofu curry, ...) runs on demand, never in CI: the §5a checks plus a model-graded rubric for "the method fits the new ingredient". A prompt change ships only with an eval run that's no worse.
+
+### Tests (Vitest)
+- The checks in step 4 reject a fixture that leaves `swap_from` in a step, one that drops the cook-through step for chicken, and one with a wrong unit; they pass a hand-written good adaptation
+- A cached swap returns without a model call
+- Over the daily limit, no model call is made
+- The model call is behind an interface, so tests use a fake; no test calls the real API
+
+---
+
 ## 6. Mark cooked
 
 Single DB transaction:
@@ -242,7 +316,7 @@ Test: calling it twice deducts once.
 | `/suggest` | Single-meal suggestions ranked by score |
 | `/plan/new` | Choose N + dietary filter → generate |
 | `/plan/[id]` | Meals in order, leftovers before → after, shopping list, "mark cooked" |
-| `/recipes/[id]` | Recipe detail: ingredients (have / missing, shown as source text) + full instructions |
+| `/recipes/[id]` | Recipe detail: ingredients (have / missing, shown as source text) + full instructions; on a base recipe, "Adapt this recipe" (pick swap from → to, §5a); on an adapted one, the "Adapted by AI" label, rationale, and a link to the base recipe |
 
 User flow: view pantry (`/pantry`) → review recommendations (`/suggest`, `/plan/[id]`) → select and review a recipe (`/recipes/[id]`) → cook from the instructions → mark cooked, pantry updates. A timed cooking guide is out of scope.
 
@@ -264,6 +338,8 @@ Add a **demo account or "load sample pantry" button** so reviewers can try it wi
 | 6 | Compatibility | Latest 2 versions of Chrome, Safari, Edge (desktop) | Manual check in all three before submitting |
 | 7 | Security | Low level | Auth.js sessions; every query is scoped by `user_id` |
 | 8 | Privacy | Low; core features must not require PII | Demo account / sample pantry works without signing in; OAuth stores only the provider account id, name, and email (no avatar, no provider tokens) |
-| 9 | Accuracy | Show recipe ingredient names and quantities exactly as the source gives them | `source_name` / `source_measure` columns (§3) |
-| 10 | Safety | Show source food-safety instructions without omission | Full `instructions` text stored and shown as numbered steps; never truncated or reworded (§4) |
+| 9 | Accuracy | Show recipe ingredient names and quantities exactly as the source gives them | `source_name` / `source_measure` columns (§3). Adapted recipes are the one exception: labeled "Adapted by AI", with the base recipe one link away (§5a) |
+| 10 | Safety | Show source food-safety instructions without omission | Full `instructions` text stored and shown as numbered steps; never truncated or reworded (§4). An adapted recipe is shown only if it passes the §5a food-safety checks |
 | 11 | Interoperability | Process structured recipe data from the external source | TheMealDB → normalized recipe tables, loaded by CookFlow-Ingest (§4) |
+| 12 | Cost | Model spend is bounded, including on the shared demo account | Per-user daily adaptation limit; one adaptation per swap, shared by all users (§5a) |
+| 13 | Observability | Every model call can be inspected after the fact | `llm_calls` row per call and a page listing them (§5a) |
