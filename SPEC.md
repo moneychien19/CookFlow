@@ -12,7 +12,7 @@
 | # | Feature |
 |---|---|
 | 1 | Sign in (GitHub / Google via Auth.js) |
-| 2 | Pantry CRUD with practical quantities ("0.5 onion", "6 eggs", "450 g chicken") + optional expiry date |
+| 2 | Pantry CRUD with practical quantities ("0.5 onion", "6 eggs", "450 g chicken") + optional expiry date; staples (spices, oils, rock sugar, ...) tracked as have / don't have only (§3) |
 | 3 | Single-meal suggestions ranked by pantry fit |
 | 4 | **Multi-meal plan (N = 2–5 meals)** — the core differentiator |
 | 5 | Plan shows projected leftovers before vs. after |
@@ -57,7 +57,7 @@ ingredients
   id            serial pk
   name          text                 -- lowercase: "onion", "egg", "chicken breast"; unique in the catalog, and within each user's own list
   unit          text                 -- canonical unit: "whole" | "pack" | "bunch" | "clove" | "count" | "g" | "ml"
-  is_staple     boolean default false  -- salt, pepper, oil, water: ignored by planner
+  is_staple     boolean default false  -- salt, oils, spices, rock sugar, ...: tracked as have / don't have (§3), ignored by the planner's scoring
   owner_id      fk users, nullable   -- null: the shared catalog (CookFlow-Ingest); set: an ingredient that user added
 
 pantry_items
@@ -69,6 +69,11 @@ pantry_items
   opened        boolean default false  -- opened or partly used; see "Opened item" below
   updated_at    timestamptz
   unique (user_id, ingredient_id)
+
+pantry_staples                         -- staples the user has; a row means "have", no row means "don't have" (§3)
+  user_id       fk users               -- indexed
+  ingredient_id fk ingredients         -- must be is_staple
+  primary key (user_id, ingredient_id)
 
 recipes
   id            serial pk
@@ -151,11 +156,17 @@ A weight alone can't tell a leftover from a smaller pack (300 g could be either)
 
 **Hard-to-use leftover:** a non-staple opened item.
 
+**Staples** are tracked by presence, not amount: nobody weighs their star anise. An ingredient is a staple when it keeps for months, recipes use a little at a time, and its amount isn't worth tracking: salt, pepper, oils, vinegar, rock sugar, sugar, flour, dried spices and herbs. (CookFlow-Ingest marks them, §4.)
+- The pantry records the staples the cook **has**, like the rest of the pantry: a `pantry_staples` row means "have", no row means "don't have". The pantry page lists staples as a checklist where the cook ticks what they have.
+- So a new user starts with no staples, and every staple a recipe uses shows as missing until they tick it. "Load sample pantry" also ticks a set of common staples (salt, black pepper, olive oil, vegetable oil, sugar), so the demo starts realistic. Water is always "have" and isn't in the checklist.
+- Only the user changes it. Mark cooked never deducts a staple or unticks it (§6).
+- Accepted limit: a recipe that uses a lot of a staple (500 g sugar in a cake, half a bottle of soy sauce in a braise) isn't flagged as "you may not have enough".
+
 **Own ingredients:** when the catalog doesn't have something, the cook types a name and picks a unit. It's saved as an ingredient owned by them (`owner_id`), offered only to them, and deleted with their account. A typed name that's already in the catalog is sent back to the list, and retyping one of their own reuses it (in its first unit). No recipe uses an own ingredient, so the planner only counts it among leftovers.
 
 **Today** is the cook's local date: the browser stores its time zone name in a `cookflow-tz` cookie, and the server counts expiry labels, urgency, and sample expiry dates from that day (UTC until the cookie is set). The zone name isn't stored anywhere else.
 
-**Adding an item that's already in the pantry** adds to its amount, keeps the earlier expiry date, and keeps it opened if either one was. The pantry has one row per ingredient, and the add form offers non-staple ingredients only (the planner ignores staples).
+**Adding an item that's already in the pantry** adds to its amount, keeps the earlier expiry date, and keeps it opened if either one was. The pantry has one row per ingredient, and the add form offers non-staple ingredients only; staples are in their own have / don't have checklist (above).
 
 Recipe pages display `source_name` + `source_measure` (exact source text). The canonical `quantity` is used only by the planner and by "mark cooked".
 
@@ -170,7 +181,7 @@ Recipe data is built by a separate repo, CookFlow-Ingest, which writes `ingredie
    - Rule-based first pass (`"1/2"` → 0.5, `"2 cloves"` → 2 clove, etc.)
    - Use Claude offline to normalize the messy rest, then **hand-review** the output.
    - Drop recipes that can't be mapped cleanly. 50 good recipes > 100 noisy ones.
-3. Mark staples (`salt`, `pepper`, `olive oil`, `water`, `sugar`, ...) with `is_staple = true`.
+3. Mark staples with `is_staple = true`, by the rule in §3 ("Staples"): `salt`, `pepper`, `olive oil`, `water`, `sugar`, `rock sugar`, vinegars, dried spices and herbs, ...
    CookFlow-Ingest writes only catalog rows (`owner_id is null`) and upserts on `(name) where owner_id is null`, so it never touches ingredients users added.
 4. Keep the original `strIngredientN` / `strMeasureN` text as `source_name` / `source_measure`, and keep every word of `strInstructions`. Never truncate or reword it, because it carries the food-safety steps (§7a #9, #10). It is stored as numbered steps (`1. …\n2. …`, one per line): splitting it into steps and dropping the source's own step labels (`step 1`, `1.`) is the only change allowed, and CookFlow-Ingest checks it word by word.
 5. Load the reviewed result into the database. Running it again gives the same rows, so the app stays deterministic and reproducible.
@@ -199,7 +210,7 @@ return plan, leftovers(P), leftovers(P'), shopping_list
 ```
 
 ### Scoring
-For recipe `r` against current simulated pantry `P'` (staples ignored):
+For recipe `r` against current simulated pantry `P'` (staples ignored, including ones the user doesn't have; they only reach the shopping list, see Output):
 
 ```
 coverage(r)   = |ingredients of r available in P'| / |non-staple ingredients of r|
@@ -235,7 +246,7 @@ Kept deliberately:
 ### Output
 - Ordered meals
 - **Projected hard-to-use leftovers: before → after**
-- Shopping list = missing ingredients across the plan, including shortfalls (needs 2 onions, have 0.5 → buy 1.5), summed across meals; staples excluded
+- Shopping list = missing ingredients across the plan, including shortfalls (needs 2 onions, have 0.5 → buy 1.5), summed across meals. Staples get no amount: a staple the user marked "don't have" that a planned recipe uses is listed once, in its own section, by name only; other staples are left out
 
 ### Why greedy instead of an optimal solver (README material)
 - Exact selection is a set-packing / ILP problem. With ~100 recipes and N ≤ 5 it's solvable, but greedy is explainable to users ("we used your half onion first") and fast enough to meet §7a #3 trivially: O(N · |R| · k).
@@ -252,6 +263,7 @@ Kept deliberately:
 - A dietary filter excludes non-matching recipes
 - A known greedy-suboptimal fixture (documented, not "fixed")
 - Benchmark: N = 5 over 100 recipes finishes well under the §7a #3 budget (5 s)
+- A staple marked "don't have" changes no score, and appears once in the shopping list's staples section without an amount
 
 ---
 
@@ -312,11 +324,11 @@ Test: calling it twice deducts once.
 | Route | Purpose |
 |---|---|
 | `/` | Landing + sign in; a short "why" in one paragraph |
-| `/pantry` | List / add / edit / delete items (with an "opened" checkbox); opened and expiring items highlighted |
+| `/pantry` | List / add / edit / delete items (with an "opened" checkbox); opened and expiring items highlighted; a have / don't have checklist of staples |
 | `/suggest` | Single-meal suggestions ranked by score |
 | `/plan/new` | Choose N + dietary filter → generate |
 | `/plan/[id]` | Meals in order, leftovers before → after, shopping list, "mark cooked" |
-| `/recipes/[id]` | Recipe detail: ingredients (have / missing, shown as source text) + full instructions; on a base recipe, "Adapt this recipe" (pick swap from → to, §5a); on an adapted one, the "Adapted by AI" label, rationale, and a link to the base recipe |
+| `/recipes/[id]` | Recipe detail: ingredients (have / missing, shown as source text; a staple marked "don't have" shows as missing) + full instructions; on a base recipe, "Adapt this recipe" (pick swap from → to, §5a); on an adapted one, the "Adapted by AI" label, rationale, and a link to the base recipe |
 
 User flow: view pantry (`/pantry`) → review recommendations (`/suggest`, `/plan/[id]`) → select and review a recipe (`/recipes/[id]`) → cook from the instructions → mark cooked, pantry updates. A timed cooking guide is out of scope.
 

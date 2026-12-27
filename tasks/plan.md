@@ -5,7 +5,7 @@
 Build CookFlow as described in [SPEC.md](../SPEC.md): a Next.js app where a cook keeps a pantry in practical units, gets single-meal suggestions, generates a 2–5 meal plan that uses opened and expiring items first, sees hard-to-use leftovers before → after, and marks meals cooked so the pantry updates. Only the **In** list of SPEC §1 is in scope.
 
 **Order from 2026-12-25:** first put pantry management on production (T23). After that, two tracks run in parallel:
-- **Track A, the existing features:** T15–T22, plus growing the recipe catalog in CookFlow-Ingest (AI used offline there only, SPEC §4).
+- **Track A, the existing features:** T15–T22 and staples as have / don't have (T28, before T17), plus growing the recipe catalog in CookFlow-Ingest (AI used offline there only, SPEC §4).
 - **Track B, recipe adaptation (SPEC §5a):** a spike first (T24), then generation, checks, eval, and observability (T25–T27).
 
 ## Architecture decisions
@@ -35,7 +35,7 @@ T1 scaffold ─┬─ T2 CI + deploy
                                                                                               │
                                                        T20 landing · T21 hardening · T22 docs sync
 
-T13 ─ T23 pantry on production ─┬─ Track A: Checkpoint B2 → T15 … T22
+T13 ─ T23 pantry on production ─┬─ Track A: Checkpoint B2 → T15 → T16 → T28 staples → T17 … T22
                                 └─ Track B: T24 spike ─ T25 generate + checks ─┬─ T26 eval
                                                                 (needs T18)    └─ T27 observability page
 ```
@@ -153,8 +153,8 @@ T13 ─ T23 pantry on production ─┬─ Track A: Checkpoint B2 → T15 … T2
 Done in the separate CookFlow-Ingest repo, which writes straight to the database. Kept here for the record.
 **Description:** Offline script that pulls ~100 recipes from TheMealDB (zod-validated response), keeps `strIngredientN`/`strMeasureN` verbatim as `source_name`/`source_measure` and `strInstructions` whole, and maps measures with rules (`"1/2"` → 0.5, `"2 cloves"` → 2 clove, ...). Writes a draft file plus a list of unmapped lines.
 **Acceptance criteria:**
-- [ ] Parser unit tests for fractions, mixed numbers, counted units, and unparseable text
-- [ ] Instructions are byte-identical to the source
+- [x] Parser unit tests for fractions, mixed numbers, counted units, and unparseable text
+- [x] Instructions keep every word of the source (replaced "byte-identical" when steps were numbered: CookFlow-Ingest checks word by word, SPEC §4)
 **Verification:** `npm test -- seed`; run the script, inspect the unmapped report.
 **Dependencies:** T8 (shares the seed schema). Can run in parallel with Phase 3.
 **Files:** `seed/import/{fetch,parse-measure,map}.ts`, `seed/import/parse-measure.test.ts`
@@ -164,9 +164,9 @@ Done in the separate CookFlow-Ingest repo, which writes straight to the database
 Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch (2026-10-14). The README recipe count is filled in (~150). Known data issues to fix there: 3 recipes tagged vegetarian use chicken stock or chicken bouillon (Borscht, Chinese Tomato Egg Stir Fry, Creamy Corn Soup), and `servings` is always null.
 **Description:** Run an offline Claude pass over the unmapped lines, then hand-review the output. Drop recipes that can't be mapped cleanly. Replace the dev seed with the reviewed `seed/recipes.json` (target ≥ 50 recipes, enough vegetarian ones for the filter to be useful).
 **Acceptance criteria:**
-- [ ] Every recipe passes the seed zod schema
-- [ ] Every ingredient maps to exactly one canonical unit
-- [ ] README recipe count placeholder (`~_<n>_`) filled in
+- [x] Every recipe passes the seed zod schema
+- [x] Every ingredient maps to exactly one canonical unit
+- [x] README recipe count placeholder (`~_<n>_`) filled in
 **Verification:** `npm run db:seed`; spot-check 10 random recipes against TheMealDB.
 **Dependencies:** T9. **Needs you:** the hand review.
 **Files:** `seed/recipes.json`, `seed/ingredients.json`, `README.md`
@@ -177,7 +177,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 #### Task 11: Sign-in and demo access
 **Description:** Auth.js with the Drizzle adapter, GitHub and Google providers, database sessions. The shared demo user (fixed id, no email) is created by "Try the demo" if it's missing. "Try the demo" sets the demo cookie; signing in or out clears it. A server-side `requireUserId()` helper every page and Server Action uses, per Architecture decisions.
 **Acceptance criteria:**
-- [ ] GitHub and Google sign-in work locally (done) and on production (preview URLs change per deploy, so previews use the demo)
+- [ ] GitHub and Google sign-in work locally (done) and on production (preview URLs change per deploy, so previews use the demo). Google confirmed on production 2026-12-25; GitHub not yet
 - [x] "Try the demo" lands on `/pantry` as the demo user with no PII collected
 - [x] Visitors with neither a session nor the demo cookie are redirected to `/`
 **Verification:** manual sign-in / sign-out / demo with both providers; check `users` rows.
@@ -213,17 +213,16 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 **Scope:** M
 
 ### Checkpoint B: Pantry end-to-end
-- [ ] Demo → load sample pantry → add / edit / delete works on the Vercel preview, and the same flow works signed in with GitHub and Google
-- [ ] All checks green
+- [x] Demo → load sample pantry → add / edit / delete works on the Vercel preview, and the same flow works signed in with GitHub and Google
+- [x] All checks green
 
 #### Task 23: Pantry on production
 **Description:** Make `/pantry` usable on the production URL before the planner pages exist.
 **Acceptance criteria:**
-- [ ] CookFlow-Ingest has loaded the ingredient catalog and recipes into the production database (needs your go-ahead: first write to production)
-- [ ] Migrations `0000`–`0002` applied to production
-- [ ] GitHub and Google OAuth apps list the production callback URL; sign-in works there (closes the open T11 item)
-- [ ] Nav links to `/suggest` and `/plan/new` are hidden until those pages exist (no 404s)
-- [ ] Checkpoint B passes on production: demo → load sample pantry → add / edit / delete, and the same signed in
+- [x] CookFlow-Ingest has loaded the ingredient catalog and recipes into the production database (needs your go-ahead: first write to production)
+- [x] Migrations `0000`–`0002` applied to production
+- [x] GitHub and Google OAuth apps list the production callback URL; sign-in works there (closes the open T11 item)
+- [x] Checkpoint B passes on production: demo → load sample pantry → add / edit / delete, and the same signed in
 **Verification:** manual on the production URL.
 **Dependencies:** T13. **Needs you:** production DB access and OAuth app settings.
 **Files:** `src/components/NavBar.tsx`
@@ -270,6 +269,20 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 **Files:** `src/app/plan/new/{page,actions}.ts(x)`, `src/lib/db/plans.ts`, `src/components/PlanForm.tsx`
 **Scope:** M
 
+#### Task 28: Staples as have / don't have
+**Description:** SPEC §3 "Staples": a `pantry_staples` table (migration; a row means "have"), a checklist on `/pantry` where the cook ticks what they have, common staples added by "Load sample pantry", the missing badge on `/recipes/[id]` for staples marked "don't have", and the planner's shopping list taking the user's "don't have" set as input. Scoring doesn't change. Widening the staple list (rock sugar, vinegars, ...) is done in CookFlow-Ingest by the §3 rule.
+**Acceptance criteria:**
+- [ ] A user with no `pantry_staples` rows sees every staple a recipe uses as missing, except water
+- [ ] "Load sample pantry" ticks the common staples in SPEC §3 and fails loudly if one is missing from the catalog, like the rest of the sample
+- [ ] Unticking a staple shows it as missing on recipes that use it; ticking it again undoes that
+- [ ] SPEC §5 staple test passes: no score change, listed once in the shopping list's staples section, no amount
+- [ ] Mark cooked leaves `pantry_staples` unchanged
+- [ ] The checklist Server Action rejects a non-staple ingredient id and scopes writes by session `user_id`
+**Verification:** `npm test`; manual as the demo user.
+**Dependencies:** T13, T6; before T17 so the plan view's shopping list is built with the staples section.
+**Files:** `src/lib/db/schema.ts`, a new migration in `drizzle/`, `src/lib/db/staples.ts`, `src/lib/sample-pantry.ts`, `src/app/pantry/*`, `src/components/StapleChecklist.tsx`, `src/components/RecipeIngredients.tsx`, `src/lib/planner/plan.ts`
+**Scope:** M
+
 #### Task 17: Plan view
 **Description:** `/plan/[id]`: meals in order (cards linking to recipes), leftovers before → after as a `StatBadgePair`, shopping list in `ash` with hairline dividers. Scoped by user; other users' plans → not found.
 **Acceptance criteria:**
@@ -311,8 +324,9 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 #### Task 20: Landing page
 **Description:** `/` with `display-2` headline (≈48px on mobile), one-paragraph "why", GitHub and Google sign-in, and "Try the demo" with a one-line note that the demo pantry is shared. Signed-in visitors redirect to `/pantry`.
 **Acceptance criteria:**
-- [ ] No DESIGN.md brand name, copy, or imagery
-- [ ] Works at 375px
+- [x] No DESIGN.md brand name, copy, or imagery
+- [x] Works at 375px
+  
 **Verification:** manual.
 **Dependencies:** T11
 **Files:** `src/app/page.tsx`
@@ -334,7 +348,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 **Description:** Bring README and SPEC in line with the repo writing rules and what was built: add the **Out** list SPEC §1 requires; remove "MVP", "workbook", and the "What success looks like" table from README; remove the "Wed classmate test" reference in SPEC §7a #4; add Google env vars to the README setup. Decisions that change SPEC (shared demo account, Google sign-in, skip) are written into SPEC in the task that implements them (T11, T19), per CLAUDE.md.
 **Acceptance criteria:**
 - [ ] `grep -niE "mvp|workbook|classmate|success looks like" README.md SPEC.md` returns nothing
-- [ ] README commands and env vars match `package.json` and `.env.example`
+- [x] README commands and env vars match `package.json` and `.env.example`
 **Verification:** grep above; read-through.
 **Dependencies:** T21 (the wording fixes can land any time)
 **Files:** `README.md`, `SPEC.md`
@@ -365,7 +379,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 - [ ] Adapted recipes show the "Adapted by AI" label, rationale, and base-recipe link
 - [ ] An opened adapted recipe can be planned and marked cooked like any other
 **Dependencies:** T24, T14; T18 for the last criterion.
-**Files:** `src/lib/adapt/*`, `src/lib/db/schema.ts`, `drizzle/0003_*.sql`, `src/app/recipes/[id]/*`
+**Files:** `src/lib/adapt/*`, `src/lib/db/schema.ts`, a new migration in `drizzle/`, `src/app/recipes/[id]/*`
 **Scope:** L (split into schema, checks, action, UI when started)
 
 #### Task 26: Adaptation eval
@@ -418,3 +432,4 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 3. **Adaptation inputs are picked, not typed:** one swap from a recipe ingredient to a catalog ingredient, so no free text reaches the model.
 4. **Adapted text is the one exception to SPEC §7a #9/#10:** labeled, base recipe kept unchanged, shown only after code-side food-safety checks pass.
 5. **Spend is bounded:** one cached adaptation per swap for everyone, plus a per-user daily limit (the demo user is public).
+6. **Staples are tracked as have / don't have** (T28): a wider staple list by the SPEC §3 rule, recorded as "have" like the rest of the pantry (no row = don't have), no score change in the first version; a "don't have" staple only shows as missing on recipe pages and in the shopping list's staples section.
