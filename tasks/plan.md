@@ -177,7 +177,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 #### Task 11: Sign-in and demo access
 **Description:** Auth.js with the Drizzle adapter, GitHub and Google providers, database sessions. The shared demo user (fixed id, no email) is created by "Try the demo" if it's missing. "Try the demo" sets the demo cookie; signing in or out clears it. A server-side `requireUserId()` helper every page and Server Action uses, per Architecture decisions.
 **Acceptance criteria:**
-- [ ] GitHub and Google sign-in work locally (done) and on production (preview URLs change per deploy, so previews use the demo). Google confirmed on production 2026-12-25; GitHub not yet
+- [x] GitHub and Google sign-in work locally and on production (preview URLs change per deploy, so previews use the demo)
 - [x] "Try the demo" lands on `/pantry` as the demo user with no PII collected
 - [x] Visitors with neither a session nor the demo cookie are redirected to `/`
 **Verification:** manual sign-in / sign-out / demo with both providers; check `users` rows.
@@ -245,7 +245,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 - [ ] Run `suggestMeals` and `planMeals` (N = 3 and 5, with and without vegetarian) on the sample pantry and the full recipe catalog, and review the picks with you before building `/suggest`
 - [ ] Check whether herbs dominate the leftovers count: a sprig of thyme is stored as about 0.05 bunch, so it opens a whole bunch. Decide whether that needs a planner or data change
 - Baseline from 2026-10-14, before T8a: 28 recipes qualify (2 vegetarian). N = 3 picks Bengali Chicken Curry, Algerian Flafla, and the chorizo omelette, and leftovers go 4 → 2. The vegetarian plan finds only 2 meals and leftovers go 4 → 5
-- After T8a, with the sample pantry's opened flags: the same 3 meals, and leftovers go 8 → 6 (4 cut items plus 4 opened packs before). A pack only a little was used from, like cheddar after 25 of 150 g, still counts as a full leftover. Check that the before → after numbers still feel meaningful
+- After T8a, with the sample pantry's opened flags: the same 3 meals, and leftovers go 8 → 6 (4 cut items plus 4 opened packs before). A pack only a little was used from, like cheddar after 25 of 150 g, still counts as a full leftover. Check that the before → after numbers still feel meaningful. (Since 2026-12-27 cheese is a staple, SPEC §3, so rerun this baseline after T28.)
 
 #### Task 15: Single-meal suggestions
 **Description:** `/suggest` loads pantry + candidate recipes and ranks them with `suggestMeals`. Vegetarian toggle via search param. Each card links to the recipe and says which opened / expiring items it uses.
@@ -273,7 +273,7 @@ Done in CookFlow-Ingest: 158 recipes and 328 ingredients on the Neon dev branch 
 **Description:** SPEC §3 "Staples": a `pantry_staples` table (migration; a row means "have"), a checklist on `/pantry` where the cook ticks what they have, common staples added by "Load sample pantry", the missing badge on `/recipes/[id]` for staples marked "don't have", and the planner's shopping list taking the user's "don't have" set as input. Scoring doesn't change. Widening the staple list (rock sugar, vinegars, ...) is done in CookFlow-Ingest by the §3 rule.
 **Acceptance criteria:**
 - [ ] A user with no `pantry_staples` rows sees every staple a recipe uses as missing, except water
-- [ ] "Load sample pantry" ticks the common staples in SPEC §3 and fails loudly if one is missing from the catalog, like the rest of the sample
+- [ ] "Load sample pantry" ticks the common staples in SPEC §3 (butter, cheddar, and chili pepper move there from the counted items) and fails loudly if one is missing from the catalog, like the rest of the sample
 - [ ] Unticking a staple shows it as missing on recipes that use it; ticking it again undoes that
 - [ ] SPEC §5 staple test passes: no score change, listed once in the shopping list's staples section, no amount
 - [ ] Mark cooked leaves `pantry_staples` unchanged

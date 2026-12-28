@@ -156,11 +156,13 @@ A weight alone can't tell a leftover from a smaller pack (300 g could be either)
 
 **Hard-to-use leftover:** a non-staple opened item.
 
-**Staples** are tracked by presence, not amount: nobody weighs their star anise. An ingredient is a staple when it keeps for months, recipes use a little at a time, and its amount isn't worth tracking: salt, pepper, oils, vinegar, rock sugar, sugar, flour, dried spices and herbs. (CookFlow-Ingest marks them, §4.)
+**Staples** are tracked by presence, not amount: nobody weighs their star anise. An ingredient is a staple when the cook keeps it stocked and restocks it as a matter of habit, so whether it's there matters and how much is left doesn't: seasonings and condiments (salt, pepper, oils, vinegars, sugars, soy sauce, stock cubes, dried spices and herbs), baking basics (flour, yeast), and everyday dairy and fresh flavorings (butter, cheese, cream, sour cream, chili pepper, arugula). The full list was reviewed in issue #10 (2026-12-27). (CookFlow-Ingest marks them, §4.)
 - The pantry records the staples the cook **has**, like the rest of the pantry: a `pantry_staples` row means "have", no row means "don't have". The pantry page lists staples as a checklist where the cook ticks what they have.
-- So a new user starts with no staples, and every staple a recipe uses shows as missing until they tick it. "Load sample pantry" also ticks a set of common staples (salt, black pepper, olive oil, vegetable oil, sugar), so the demo starts realistic. Water is always "have" and isn't in the checklist.
+- So a new user starts with no staples, and every staple a recipe uses shows as missing until they tick it. "Load sample pantry" also ticks a set of common staples (salt, black pepper, olive oil, vegetable oil, sugar, plus butter, cheddar, and chili pepper, which the sample held as counted items before), so the demo starts realistic. Water is always "have" and isn't in the checklist.
 - Only the user changes it. Mark cooked never deducts a staple or unticks it (§6).
-- Accepted limit: a recipe that uses a lot of a staple (500 g sugar in a cake, half a bottle of soy sauce in a braise) isn't flagged as "you may not have enough".
+- Accepted limits:
+  - A recipe that uses a lot of a staple (500 g sugar in a cake, 300 g mozzarella on a pizza) isn't flagged as "you may not have enough".
+  - Opened dairy (a cut block of cheddar, a half-used tub of cream) is a staple, so the planner doesn't prioritize using it up and it isn't a hard-to-use leftover. A deliberate trade: tracking grams of cheese is more effort than the waste it saves.
 
 **Own ingredients:** when the catalog doesn't have something, the cook types a name and picks a unit. It's saved as an ingredient owned by them (`owner_id`), offered only to them, and deleted with their account. A typed name that's already in the catalog is sent back to the list, and retyping one of their own reuses it (in its first unit). No recipe uses an own ingredient, so the planner only counts it among leftovers.
 
@@ -181,7 +183,7 @@ Recipe data is built by a separate repo, CookFlow-Ingest, which writes `ingredie
    - Rule-based first pass (`"1/2"` → 0.5, `"2 cloves"` → 2 clove, etc.)
    - Use Claude offline to normalize the messy rest, then **hand-review** the output.
    - Drop recipes that can't be mapped cleanly. 50 good recipes > 100 noisy ones.
-3. Mark staples with `is_staple = true`, by the rule in §3 ("Staples"): `salt`, `pepper`, `olive oil`, `water`, `sugar`, `rock sugar`, vinegars, dried spices and herbs, ...
+3. Mark staples with `is_staple = true`, by the rule and the list in §3 ("Staples"): seasonings, condiments, baking basics, everyday dairy, ...
    CookFlow-Ingest writes only catalog rows (`owner_id is null`) and upserts on `(name) where owner_id is null`, so it never touches ingredients users added.
 4. Keep the original `strIngredientN` / `strMeasureN` text as `source_name` / `source_measure`, and keep every word of `strInstructions`. Never truncate or reword it, because it carries the food-safety steps (§7a #9, #10). It is stored as numbered steps (`1. …\n2. …`, one per line): splitting it into steps and dropping the source's own step labels (`step 1`, `1.`) is the only change allowed, and CookFlow-Ingest checks it word by word.
 5. Load the reviewed result into the database. Running it again gives the same rows, so the app stays deterministic and reproducible.
