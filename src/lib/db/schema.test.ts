@@ -1,7 +1,15 @@
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 import { UNITS } from "@/lib/planner/types";
-import { ingredients, mealPlanItems, mealPlans, pantryItems, recipeIngredients, recipes } from "./schema";
+import {
+  ingredients,
+  mealPlanItems,
+  mealPlans,
+  pantryItems,
+  pantryStaples,
+  recipeIngredients,
+  recipes,
+} from "./schema";
 
 function config(table: PgTable) {
   const c = getTableConfig(table);
@@ -25,7 +33,13 @@ describe("database schema", () => {
     expect(config(pantryItems).indexed).toContainEqual(["user_id", "ingredient_id"]);
   });
 
-  it.each([pantryItems, mealPlans])("indexes %# by user_id, since pages filter on it", (table) => {
+  it("records a staple once per user, as presence only, with no amount", () => {
+    const staples = config(pantryStaples);
+    expect(staples.indexed).toContainEqual(["user_id", "ingredient_id"]);
+    expect(Object.keys(staples.columns).sort()).toEqual(["ingredient_id", "user_id"]);
+  });
+
+  it.each([pantryItems, pantryStaples, mealPlans])("indexes %# by user_id, since pages filter on it", (table) => {
     expect(config(table).indexed.some((cols) => startsWith(cols, "user_id"))).toBe(true);
   });
 

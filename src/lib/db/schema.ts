@@ -123,6 +123,25 @@ export const pantryItems = pgTable(
   ],
 );
 
+/**
+ * Staples the user has (SPEC §3): a row means "have", no row means "don't have".
+ * No amount: staples are tracked by presence. That ingredient_id is a staple is
+ * checked where rows are written; a foreign key can't express it.
+ */
+export const pantryStaples = pgTable(
+  "pantry_staples",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    ingredientId: integer("ingredient_id")
+      .notNull()
+      .references(() => ingredients.id),
+  },
+  // Also the index for "this user's staples" (user_id is the leading column).
+  (t) => [primaryKey({ columns: [t.userId, t.ingredientId] })],
+);
+
 export const recipes = pgTable(
   "recipes",
   {
